@@ -36,7 +36,7 @@ def compute_file_hash(file_path: Path) -> str:
     return sha256.hexdigest()
 
 
-def validate_cookie_file(file_path: str) -> CookieValidationResult:
+def validate_cookie_file(file_path: str, debug: bool = False) -> CookieValidationResult:
     """
     Valida un file cookie in formato Netscape.
     
@@ -48,6 +48,7 @@ def validate_cookie_file(file_path: str) -> CookieValidationResult:
     
     Args:
         file_path: Percorso al file cookie
+        debug: Se True, aggiunge info dettagliate di debug
         
     Returns:
         CookieValidationResult con esito validazione
@@ -109,11 +110,11 @@ def validate_cookie_file(file_path: str) -> CookieValidationResult:
         if not line or line.startswith('#'):
             continue
         
-        # Netscape cookie format: domain\tinclude_subdomains\tpath\tsecure\tname\tvalue
+        # Netscape cookie format: domain\tinclude_subdomains\tpath\tsecure\texpiration\tname\tvalue
         parts = line.split('\t')
-        if len(parts) >= 5:
+        if len(parts) >= 6:
             valid_format = True
-            cookie_name = parts[4].strip()
+            cookie_name = parts[5].strip()  # parts[5] è il nome del cookie
             if cookie_name:
                 cookie_names.append(cookie_name)
     

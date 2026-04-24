@@ -290,9 +290,15 @@ class SharePointDownloaderGUI(ctk.CTk):
         if not cookie:
             return False, "File cookie non specificato"
         
-        cookie_result = validate_cookie_file(cookie)
+        cookie_result = validate_cookie_file(cookie, debug=True)
         if not cookie_result.is_valid:
-            return False, f"Cookie non valido: {cookie_result.error}"
+            error_msg = f"Cookie non valido: {cookie_result.error}"
+            # Aggiungi dettagli se disponibili
+            if cookie_result.found_cookies:
+                error_msg += f"\nCookie trovati ({len(cookie_result.found_cookies)}): {', '.join(cookie_result.found_cookies[:10])}"
+                if len(cookie_result.found_cookies) > 10:
+                    error_msg += f" ... e altri {len(cookie_result.found_cookies) - 10}"
+            return False, error_msg
         
         # Output
         output = self.output_path_var.get().strip()

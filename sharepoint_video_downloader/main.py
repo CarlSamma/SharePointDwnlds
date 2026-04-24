@@ -22,7 +22,8 @@ Esempi:
 
   CLI (riga di comando):
     python main.py download --sharepoint-url "https://..." --cookies cookies.txt --output ./video.mp4
-    python main.py probe --sharepoint-url "https://..." --cookies cookies.txt
+    python main.py probe --sharepoint-url "https://..." --
+    cokies cookies.txt
     python main.py check
 
 Modalità:
