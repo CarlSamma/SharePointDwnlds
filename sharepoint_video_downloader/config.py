@@ -15,6 +15,9 @@ class AppConfig:
     # Directory log
     LOG_DIR: Path = field(default_factory=lambda: Path.home() / ".sharepoint_video_downloader" / "logs")
     
+    # Directory downloads
+    DOWNLOADS_DIR: Path = field(default_factory=lambda: Path.home() / ".sharepoint_video_downloader" / "downloads")
+    
     # Formato preset predefiniti
     FORMAT_PRESETS: dict = field(default_factory=lambda: {
         "safe": "bestvideo+bestaudio/best",
@@ -56,3 +59,4 @@ config = AppConfig()
 def ensure_directories() -> None:
     """Crea le directory necessarie se non esistono."""
     config.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    config.DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)

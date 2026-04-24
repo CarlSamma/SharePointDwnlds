@@ -33,6 +33,11 @@ from core.media_validator import (
     AudioValidationResult,
     MediaValidationResult,
 )
+from core.queue_manager import (
+    DownloadQueue,
+    DownloadJob,
+    JobStatus,
+)
 
 __all__ = [
     # binary_resolver
@@ -61,4 +66,8 @@ __all__ = [
     "validate_audio_safe",
     "AudioValidationResult",
     "MediaValidationResult",
+    # queue_manager
+    "DownloadQueue",
+    "DownloadJob",
+    "JobStatus",
 ]

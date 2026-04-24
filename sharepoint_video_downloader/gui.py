@@ -22,6 +22,8 @@ from core import (
     format_probe_summary,
     FormatInfo,
     DownloadProgress,
+    DownloadQueue,
+    JobStatus,
 )
 
 # Configura customtkinter
@@ -85,6 +87,9 @@ class SharePointDownloaderGUI(ctk.CTk):
         
         # Probe result cache
         self.last_probe_result = None
+        
+        # Download queue
+        self.download_queue = DownloadQueue()
         
         # Log
         self.logger = logging.getLogger(__name__)
@@ -256,6 +261,13 @@ class SharePointDownloaderGUI(ctk.CTk):
         
         self.download_btn = ctk.CTkButton(buttons_frame, text="⬇️ Download", command=self._on_download, fg_color="green", hover_color="darkgreen", width=120, height=40, font=("Arial", 12))
         self.download_btn.pack(side="left", padx=10)
+        
+        # Pulsanti coda
+        add_queue_btn = ctk.CTkButton(buttons_frame, text="📋 + Coda", command=self._on_add_to_queue, width=100, height=40)
+        add_queue_btn.pack(side="left", padx=10)
+        
+        start_queue_btn = ctk.CTkButton(buttons_frame, text="▶️ Avvia Coda", command=self._on_start_queue, fg_color="orange", hover_color="darkorange", width=100, height=40)
+        start_queue_btn.pack(side="left", padx=10)
         
         clear_btn = ctk.CTkButton(buttons_frame, text="🗑️ Pulisci", command=self._on_clear, width=100, height=40)
         clear_btn.pack(side="right", padx=10)
@@ -737,6 +749,110 @@ class SharePointDownloaderGUI(ctk.CTk):
         """Scrive nel log della GUI."""
         self.log_text.write(message)
         getattr(self.logger, level)(message)
+    
+    def _on_add_to_queue(self):
+        """Aggiunge l'URL corrente alla coda."""
+        valid, error = self._validate_inputs()
+        if not valid:
+            messagebox.showerror("Errore", error)
+            return
+        
+        url = self.url_var.get().strip()
+        job = self.download_queue.add_job(url)
+        
+        stats = self.download_queue.get_stats()
+        self.log(f"📋 Job aggiunto alla coda: {url[:60]}...")
+        self.log(f"   Coda: {stats['pending']} in attesa, {stats['total']} totali")
+    
+    def _on_start_queue(self):
+        """Avvia l'elaborazione della coda."""
+        stats = self.download_queue.get_stats()
+        
+        if stats['pending'] == 0:
+            messagebox.showinfo("Coda Vuota", "Non ci sono job in coda da elaborare.")
+            return
+        
+        if not self.ytdlp_available:
+            messagebox.showerror("Errore", "yt-dlp non disponibile")
+            return
+        
+        self.log("=" * 40)
+        self.log(f"▶️ Avvio elaborazione coda ({stats['pending']} job)")
+        
+        self._set_download_state(False)
+        self._run_in_thread(self._process_queue)
+    
+    def _process_queue(self):
+        """Elabora la coda dei download."""
+        while True:
+            job = self.download_queue.start_next()
+            if not job:
+                stats = self.download_queue.get_stats()
+                self.log(f"✅ Coda completata! Totali: {stats['total']}, Completati: {stats['completed']}, Falliti: {stats['failed']}")
+                break
+            
+            self.log(f"\n--- Elaborazione: {job.url[:60]}... ---")
+            
+            try:
+                # Esegue il download
+                result = execute_download_with_fallback(
+                    url=job.url,
+                    cookie_file=self.cookie_path_var.get().strip(),
+                    ytdlp_path=self.binaries.ytdlp.path,
+                    output_path=self.output_path_var.get().strip(),
+                    selectors=["bestvideo+bestaudio/best"],
+                    ffmpeg_path=self.binaries.ffmpeg.path if self.binaries.ffmpeg.available else None,
+                    progress_callback=self._update_progress
+                )
+                
+                if result.success:
+                    self.download_queue.complete_job(job.id, result.output_path or "")
+                    self.log(f"✅ Completato: {result.output_path}")
+                else:
+                    self.download_queue.fail_job(job.id, result.error_message or "Errore sconosciuto")
+                    self.log(f"❌ Fallito: {result.error_message}")
+                    
+            except Exception as e:
+                self.download_queue.fail_job(job.id, str(e))
+                self.log(f"❌ Errore: {e}")
+        
+        self._set_download_state(True)
+    
+    def _on_import_urls(self):
+        """Importa URL da file."""
+        path = filedialog.askopenfilename(
+            title="Importa URL da file",
+            filetypes=[("File text", "*.txt"), ("All files", "*.*")]
+        )
+        if not path:
+            return
+        
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                urls = [line.strip() for line in f if line.strip()]
+            
+            jobs = self.download_queue.add_jobs(urls)
+            stats = self.download_queue.get_stats()
+            self.log(f"📥 Importati {len(jobs)} URL da file")
+            self.log(f"   Coda: {stats['pending']} in attesa, {stats['total']} totali")
+            
+        except Exception as e:
+            messagebox.showerror("Errore Import", f"Impossibile importare file: {e}")
+    
+    def _on_export_results(self):
+        """Esporta i risultati su CSV."""
+        path = filedialog.asksaveasfilename(
+            title="Esporta risultati",
+            defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")]
+        )
+        if not path:
+            return
+        
+        if self.download_queue.export_results(path):
+            messagebox.showinfo("Esportazione", f"Risultati esportati in:\n{path}")
+        else:
+            messagebox.showerror("Errore", "Impossibile esportare risultati")
 
 
 def main():
