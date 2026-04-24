@@ -22,6 +22,9 @@ class FormatInfo:
     vcodec: Optional[str]
     acodec: Optional[str]
     format_note: Optional[str]
+    height: Optional[int] = None
+    width: Optional[int] = None
+    abr: Optional[float] = None
     is_video: bool = False
     is_audio: bool = False
     is_muxed: bool = False
@@ -184,6 +187,11 @@ def probe_formats(
                     acodec = fmt_data.get('acodec')
                     format_note = fmt_data.get('format_note')
                     
+                    # Estrai height e abr
+                    height = fmt_data.get('height')
+                    width = fmt_data.get('width')
+                    abr = fmt_data.get('abr')
+                    
                     has_video = vcodec and vcodec != 'none'
                     has_audio = acodec and acodec != 'none'
                     
@@ -196,6 +204,9 @@ def probe_formats(
                         vcodec=vcodec,
                         acodec=acodec,
                         format_note=format_note,
+                        height=height,
+                        width=width,
+                        abr=abr,
                         is_video=has_video and not has_audio,
                         is_audio=has_audio and not has_video,
                         is_muxed=has_video and has_audio

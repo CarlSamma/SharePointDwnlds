@@ -21,6 +21,9 @@ from core.download_planner import (
 from core.download_executor import (
     execute_download,
     execute_download_with_fallback,
+    execute_download_with_progress,
+    parse_progress_line,
+    DownloadProgress,
     DownloadResult,
 )
 from core.media_validator import (

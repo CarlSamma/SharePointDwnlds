@@ -17,8 +17,11 @@ from core import (
     probe_formats,
     plan_download,
     execute_download_with_fallback,
+    execute_download_with_progress,
     validate_media_complete,
     format_probe_summary,
+    FormatInfo,
+    DownloadProgress,
 )
 
 # Configura customtkinter
@@ -57,7 +60,7 @@ class SharePointDownloaderGUI(ctk.CTk):
         super().__init__()
         
         self.title("SharePoint Video Downloader")
-        self.geometry("900x700")
+        self.geometry("1000x850")
         
         # Variabili di stato
         self.url_var = ctk.StringVar()
@@ -69,10 +72,19 @@ class SharePointDownloaderGUI(ctk.CTk):
         self.ffmpeg_path_var = ctk.StringVar()
         self.verify_audio_var = ctk.BooleanVar(value=True)
         
+        # Selettori qualità
+        self.video_quality_var = ctk.StringVar(value="best")
+        self.audio_quality_var = ctk.StringVar(value="best")
+        self.available_video_qualities = []
+        self.available_audio_qualities = []
+        
         # Stato binari
         self.ytdlp_available = False
         self.ffmpeg_available = False
         self.binaries = None
+        
+        # Probe result cache
+        self.last_probe_result = None
         
         # Log
         self.logger = logging.getLogger(__name__)
@@ -152,6 +164,60 @@ class SharePointDownloaderGUI(ctk.CTk):
         verify_check = ctk.CTkCheckBox(format_frame, text="Verifica audio finale", variable=self.verify_audio_var)
         verify_check.pack(anchor="w", padx=5, pady=5)
         
+        # === Selettori Qualità (dopo probe) ===
+        quality_frame = ctk.CTkFrame(main_frame)
+        quality_frame.pack(fill="x", padx=5, pady=5)
+        
+        quality_label = ctk.CTkLabel(quality_frame, text="Selezione Qualità:", font=("Arial", 11, "bold"))
+        quality_label.pack(anchor="w", padx=5, pady=(5, 0))
+        
+        # Video quality
+        video_quality_row = ctk.CTkFrame(quality_frame, fg_color="transparent")
+        video_quality_row.pack(fill="x", padx=5, pady=2)
+        
+        video_quality_label = ctk.CTkLabel(video_quality_row, text="Video:", width=80, anchor="w")
+        video_quality_label.pack(side="left")
+        
+        self.video_quality_menu = ctk.CTkOptionMenu(
+            video_quality_row,
+            values=["best", "1080p", "720p", "480p", "360p"],
+            variable=self.video_quality_var,
+            width=120
+        )
+        self.video_quality_menu.pack(side="left", padx=5)
+        
+        # Audio quality
+        audio_quality_row = ctk.CTkFrame(quality_frame, fg_color="transparent")
+        audio_quality_row.pack(fill="x", padx=5, pady=2)
+        
+        audio_quality_label = ctk.CTkLabel(audio_quality_row, text="Audio:", width=80, anchor="w")
+        audio_quality_label.pack(side="left")
+        
+        self.audio_quality_menu = ctk.CTkOptionMenu(
+            audio_quality_row,
+            values=["best", "320kbps", "192kbps", "128kbps", "96kbps"],
+            variable=self.audio_quality_var,
+            width=120
+        )
+        self.audio_quality_menu.pack(side="left", padx=5)
+        
+        quality_note = ctk.CTkLabel(quality_frame, text="💡 Usa 'Analizza' per vedere i formati disponibili", text_color="gray", font=("Arial", 9))
+        quality_note.pack(anchor="w", padx=5, pady=(0, 5))
+        
+        # === Sezione Progresso ===
+        progress_frame = ctk.CTkFrame(main_frame)
+        progress_frame.pack(fill="x", padx=5, pady=5)
+        
+        self.progress_label = ctk.CTkLabel(progress_frame, text="Progresso:", anchor="w")
+        self.progress_label.pack(anchor="w", padx=5, pady=(5, 0))
+        
+        self.progress_bar = ctk.CTkProgressBar(progress_frame, height=20)
+        self.progress_bar.pack(fill="x", padx=5, pady=5)
+        self.progress_bar.set(0)
+        
+        self.progress_info = ctk.CTkLabel(progress_frame, text="", anchor="w", font=("Arial", 10))
+        self.progress_info.pack(anchor="w", padx=5, pady=(0, 5))
+        
         # === Sezione Binari ===
         binaries_frame = ctk.CTkFrame(main_frame)
         binaries_frame.pack(fill="x", padx=5, pady=5)
@@ -181,12 +247,18 @@ class SharePointDownloaderGUI(ctk.CTk):
         ytdlp_refresh_btn = ctk.CTkButton(ytdlp_path_row, text="↻", width=30, command=self._check_binaries)
         ytdlp_refresh_btn.pack(side="right", padx=(5, 0))
         
-        # === Sezione Log ===
-        log_label = ctk.CTkLabel(main_frame, text="Log Operazioni:")
-        log_label.pack(anchor="w", padx=5, pady=(10, 0))
+        # === Sezione Pulsanti (prima del log) ===
+        buttons_frame = ctk.CTkFrame(main_frame)
+        buttons_frame.pack(fill="x", padx=5, pady=5)
         
-        self.log_text = LogTextBox(main_frame, height=150, state="disabled")
-        self.log_text.pack(fill="both", expand=True, padx=5, pady=5)
+        self.probe_btn = ctk.CTkButton(buttons_frame, text="🔍 Analizza", command=self._on_probe, width=120, height=40, font=("Arial", 12))
+        self.probe_btn.pack(side="left", padx=10)
+        
+        self.download_btn = ctk.CTkButton(buttons_frame, text="⬇️ Download", command=self._on_download, fg_color="green", hover_color="darkgreen", width=120, height=40, font=("Arial", 12))
+        self.download_btn.pack(side="left", padx=10)
+        
+        clear_btn = ctk.CTkButton(buttons_frame, text="🗑️ Pulisci", command=self._on_clear, width=100, height=40)
+        clear_btn.pack(side="right", padx=10)
         
         # === Sezione Risultato ===
         result_frame = ctk.CTkFrame(main_frame)
@@ -198,18 +270,12 @@ class SharePointDownloaderGUI(ctk.CTk):
         self.result_detail = ctk.CTkLabel(result_frame, text="", wraplength=800)
         self.result_detail.pack(pady=2)
         
-        # === Sezione Pulsanti ===
-        buttons_frame = ctk.CTkFrame(main_frame)
-        buttons_frame.pack(fill="x", padx=5, pady=5)
+        # === Sezione Log ===
+        log_label = ctk.CTkLabel(main_frame, text="Log Operazioni:")
+        log_label.pack(anchor="w", padx=5, pady=(5, 0))
         
-        self.probe_btn = ctk.CTkButton(buttons_frame, text="🔍 Analizza", command=self._on_probe)
-        self.probe_btn.pack(side="left", padx=5)
-        
-        self.download_btn = ctk.CTkButton(buttons_frame, text="⬇️ Download", command=self._on_download, fg_color="green", hover_color="darkgreen")
-        self.download_btn.pack(side="left", padx=5)
-        
-        clear_btn = ctk.CTkButton(buttons_frame, text="🗑️ Pulisci", command=self._on_clear)
-        clear_btn.pack(side="right", padx=5)
+        self.log_text = LogTextBox(main_frame, height=100, state="disabled")
+        self.log_text.pack(fill="both", expand=True, padx=5, pady=5)
     
     def _on_preset_change(self, preset: str):
         """Gestisce cambio preset."""
@@ -386,6 +452,9 @@ class SharePointDownloaderGUI(ctk.CTk):
             if analysis.ffmpeg_required:
                 self.log("⚠️ FFmpeg richiesto ma non disponibile!", "warning")
             
+            # Aggiorna i menu qualità con le opzioni disponibili
+            self._update_quality_menus(probe_result)
+            
             self._show_result("PROBE_OK", summary)
             
         except Exception as e:
@@ -393,6 +462,68 @@ class SharePointDownloaderGUI(ctk.CTk):
             self._show_result("ERROR", str(e))
         finally:
             self._set_download_state(True)
+    
+    def _update_quality_menus(self, probe_result):
+        """Aggiorna i menu qualità basandosi sui formati disponibili."""
+        video_heights = set()
+        audio_bitrates = set()
+        
+        # Debug: mostra i primi 3 formati
+        self.log(f"   Debug: analizzo {len(probe_result.formats)} formati...")
+        
+        for i, fmt in enumerate(probe_result.formats[:5]):
+            self.log(f"      Formato {i}: height={fmt.height}, abr={fmt.abr}, tbr={fmt.tbr}, res={fmt.resolution}")
+        
+        for fmt in probe_result.formats:
+            # Video height - prova diversi campi
+            height = fmt.height
+            if not height and fmt.resolution:
+                # Prova a parsare dalla risoluzione (es: "1920x1080")
+                res = fmt.resolution
+                if 'x' in res:
+                    try:
+                        height = int(res.split('x')[1])
+                    except:
+                        pass
+            
+            if height:
+                video_heights.add(int(height))
+            
+            # Audio bitrate - prova diversi campi
+            abr = fmt.abr
+            if not abr and fmt.tbr and not fmt.is_video:
+                # Usa tbr per formati audio-only
+                abr = fmt.tbr
+            
+            if abr:
+                audio_bitrates.add(int(abr))
+        
+        # Costruisci lista risoluzioni video
+        video_options = ["best"]
+        if video_heights:
+            sorted_heights = sorted(video_heights, reverse=True)
+            for h in sorted_heights:
+                if h <= 2160:
+                    video_options.append(f"{h}p")
+        
+        # Costruisci lista bitrate audio
+        audio_options = ["best"]
+        if audio_bitrates:
+            sorted_br = sorted(audio_bitrates, reverse=True)
+            for br in sorted_br:
+                if br >= 48:
+                    audio_options.append(f"{br}kbps")
+        
+        # Aggiorna menu nel thread principale
+        def update():
+            self.video_quality_menu.configure(values=video_options)
+            self.audio_quality_menu.configure(values=audio_options)
+            self.video_quality_var.set("best")
+            self.audio_quality_var.set("best")
+            self.log(f"   Video disponibili: {video_options}")
+            self.log(f"   Audio disponibili: {audio_options}")
+        
+        self.after(100, update)
     
     def _on_download(self):
         """Gestisce click su Download."""
@@ -412,6 +543,45 @@ class SharePointDownloaderGUI(ctk.CTk):
         self._set_download_state(False)
         
         self._run_in_thread(self._do_download)
+    
+    def _build_quality_selectors(self) -> list:
+        """Costruisce lista di selectors con fallback."""
+        video_q = self.video_quality_var.get()
+        audio_q = self.audio_quality_var.get()
+        
+        selectors = []
+        
+        # Video part
+        if video_q == "best":
+            video_part = "bestvideo"
+        elif video_q.endswith("p"):
+            height = video_q.replace("p", "")
+            video_part = f"bestvideo[height<={height}]"
+        else:
+            video_part = "bestvideo"
+        
+        # Audio part
+        if audio_q == "best":
+            audio_part = "bestaudio"
+        elif audio_q.endswith("kbps"):
+            bitrate = audio_q.replace("kbps", "")
+            audio_part = f"bestaudio[abr<={bitrate}]"
+        else:
+            audio_part = "bestaudio"
+        
+        # Prova prima la combinazione esatta
+        selectors.append(f"{video_part}+{audio_part}")
+        
+        # Fallback: solo video con qualità richiesta
+        selectors.append(video_part)
+        
+        # Fallback: solo audio con qualità richiesta
+        selectors.append(audio_part)
+        
+        # Ultimo fallback: best overall
+        selectors.append("bestvideo+bestaudio/best")
+        
+        return selectors
     
     def _do_download(self):
         """Esegue il download (in thread)."""
@@ -442,24 +612,23 @@ class SharePointDownloaderGUI(ctk.CTk):
             
             self.log(f"   Trovati {len(probe_result.formats)} formati")
             
+            # Costruisci selectors con fallback
+            selectors = self._build_quality_selectors()
+            self.log(f"   Qualità: Video={self.video_quality_var.get()}, Audio={self.audio_quality_var.get()}")
+            self.log(f"   Selectors: {selectors}")
+            
             # Piano
-            self.log("2. Pianificazione...")
-            plan = plan_download(probe_result, preset, self.binaries.ffmpeg, custom_selector)
+            self.log("2. Download in corso...")
             
-            if plan.ffmpeg_required:
-                self.log("⚠️ FFmpeg richiesto ma non disponibile - uso fallback", "warning")
-            
-            selectors = [plan.primary_selector] + plan.fallback_selectors
-            
-            # Download
-            self.log("3. Download in corso...")
+            # Download con fallback e progresso
             result = execute_download_with_fallback(
                 url=url,
                 cookie_file=cookie,
                 ytdlp_path=self.binaries.ytdlp.path,
                 output_path=output,
                 selectors=selectors,
-                ffmpeg_path=self.binaries.ffmpeg.path if self.binaries.ffmpeg.available else None
+                ffmpeg_path=self.binaries.ffmpeg.path if self.binaries.ffmpeg.available else None,
+                progress_callback=self._update_progress
             )
             
             if not result.success:
@@ -473,7 +642,7 @@ class SharePointDownloaderGUI(ctk.CTk):
             
             # Validazione audio
             if self.verify_audio_var.get() and self.binaries.ffprobe.available:
-                self.log("4. Verifica audio...")
+                self.log("3. Verifica audio...")
                 validation = validate_media_complete(
                     result.output_path,
                     self.binaries.ffprobe.path,
@@ -485,14 +654,12 @@ class SharePointDownloaderGUI(ctk.CTk):
                         f"   ✅ Audio: {validation.audio_validation.codec}, "
                         f"{validation.audio_validation.audio_tracks} tracce"
                     )
-                    final_result = "SUCCESS" if result.selector_used == plan.primary_selector else "SUCCESS_WITH_FALLBACK"
-                    self._show_result(final_result, f"File: {result.output_path}")
+                    self._show_result("SUCCESS", f"File: {result.output_path}")
                 else:
                     self.log("❌ File senza traccia audio!", "error")
                     self._show_result("FAILED_AUDIO_VALIDATION", "Audio non trovato nel file")
             else:
-                final_result = "SUCCESS" if result.selector_used == plan.primary_selector else "SUCCESS_WITH_FALLBACK"
-                self._show_result(final_result, f"File: {result.output_path}")
+                self._show_result("SUCCESS", f"File: {result.output_path}")
             
         except Exception as e:
             self.log(f"❌ Errore: {e}", "error")
@@ -506,16 +673,46 @@ class SharePointDownloaderGUI(ctk.CTk):
         self.cookie_path_var.set("")
         self.output_path_var.set("")
         self.custom_selector_var.set("")
+        self.video_quality_var.set("best")
+        self.audio_quality_var.set("best")
+        # Reset menu to default values
+        self.video_quality_menu.configure(values=["best", "1080p", "720p", "480p", "360p"])
+        self.audio_quality_menu.configure(values=["best", "320kbps", "192kbps", "128kbps", "96kbps"])
         self.log_text.clear()
         self.result_label.configure(text="")
         self.result_detail.configure(text="")
         self._show_result("", "")
+    
+    def _update_progress(self, progress: "DownloadProgress"):
+        """Aggiorna la barra di progresso dal callback (thread-safe)."""
+        def update():
+            try:
+                percent = progress.percent / 100.0
+                self.progress_bar.set(percent)
+                
+                info_parts = []
+                if progress.percent > 0:
+                    info_parts.append(f"{progress.percent:.1f}%")
+                if progress.speed:
+                    info_parts.append(f"Velocità: {progress.speed}")
+                if progress.eta:
+                    info_parts.append(f"Tempo rimanente: {progress.eta}")
+                
+                self.progress_info.configure(text=" | ".join(info_parts) if info_parts else "")
+            except Exception:
+                pass
+        
+        # Schedula aggiornamento nel thread principale
+        self.after(50, update)
     
     def _set_download_state(self, enabled: bool):
         """Abilita/disabilita i pulsanti."""
         state = "normal" if enabled else "disabled"
         self.probe_btn.configure(state=state)
         self.download_btn.configure(state=state)
+        if enabled:
+            self.progress_bar.set(0)
+            self.progress_info.configure(text="")
     
     def _show_result(self, status: str, detail: str):
         """Mostra il risultato dell'operazione."""

@@ -1,15 +1,28 @@
 """Esecuzione download con yt-dlp."""
 import os
+import re
 import subprocess
 import logging
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Callable, Dict, Any
 from dataclasses import dataclass
+from queue import Queue, Empty
 
 from config import config
 from errors import NetworkError, ErrorCode, AppError
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class DownloadProgress:
+    """Progresso download."""
+    percent: float = 0.0
+    speed: str = ""
+    eta: str = ""
+    downloaded: str = ""
+    total: str = ""
 
 
 @dataclass
@@ -226,7 +239,9 @@ def execute_download_with_fallback(
     ytdlp_path: str,
     output_path: str,
     selectors: list,
-    ffmpeg_path: Optional[str] = None
+    ffmpeg_path: Optional[str] = None,
+    progress_callback: Optional[Callable[[DownloadProgress], None]] = None,
+    timeout: int = config.DOWNLOAD_TIMEOUT
 ) -> DownloadResult:
     """
     Esegue download con fallback automatico tra selector.
@@ -238,6 +253,8 @@ def execute_download_with_fallback(
         output_path: Percorso output finale
         selectors: Lista di selector da provare in ordine
         ffmpeg_path: Path opzionale a FFmpeg
+        progress_callback: Callback per aggiornamenti progresso
+        timeout: Timeout in secondi
         
     Returns:
         DownloadResult del primo tentativo riuscito
@@ -245,14 +262,28 @@ def execute_download_with_fallback(
     for i, selector in enumerate(selectors):
         logger.info(f"Tentativo {i+1}/{len(selectors)} con selector: {selector}")
         
-        result = execute_download(
-            url=url,
-            cookie_file=cookie_file,
-            ytdlp_path=ytdlp_path,
-            output_path=output_path,
-            selector=selector,
-            ffmpeg_path=ffmpeg_path
-        )
+        if progress_callback:
+            # Usa la versione con progresso solo per il primo tentativo
+            result = execute_download_with_progress(
+                url=url,
+                cookie_file=cookie_file,
+                ytdlp_path=ytdlp_path,
+                output_path=output_path,
+                selector=selector,
+                progress_callback=progress_callback,
+                ffmpeg_path=ffmpeg_path,
+                timeout=timeout
+            )
+        else:
+            result = execute_download(
+                url=url,
+                cookie_file=cookie_file,
+                ytdlp_path=ytdlp_path,
+                output_path=output_path,
+                selector=selector,
+                ffmpeg_path=ffmpeg_path,
+                timeout=timeout
+            )
         
         if result.success:
             if i > 0:
@@ -273,3 +304,183 @@ def execute_download_with_fallback(
         exit_code=last_result.exit_code,
         error_message="Tutti i tentativi di download falliti"
     )
+
+
+def parse_progress_line(line: str) -> Optional[DownloadProgress]:
+    """
+    Parse una linea di progresso di yt-dlp.
+    
+    Formato tipico: [download]   0.0% of ~192.47MiB at    1.02MiB/s ETA 00:00:01
+    
+    Args:
+        line: Linea da parse
+        
+    Returns:
+        DownloadProgress o None se non è una linea di progresso
+    """
+    # Pattern yt-dlp download progress
+    # Esempi:
+    # [download]   0.0% of ~192.47MiB at    1.02MiB/s ETA 00:00:01
+    # [download] 100% of 192.47MiB in 00:01:23
+    # [download] Downloading webm variant
+    
+    progress_pattern = r'\[download\]\s+([\d.]+)%\s+of\s+(~?[\d.]+\w+)?\s*(?:at\s+([\d.]+\w+/s))?\s*(?:ETA\s+(\d+:\d+:\d+))?'
+    match = re.search(progress_pattern, line)
+    
+    if match:
+        percent = float(match.group(1)) if match.group(1) else 0.0
+        total = match.group(2) or ""
+        speed = match.group(3) or ""
+        eta = match.group(4) or ""
+        
+        return DownloadProgress(
+            percent=percent,
+            speed=speed,
+            eta=eta,
+            downloaded="",
+            total=total
+        )
+    
+    return None
+
+
+def execute_download_with_progress(
+    url: str,
+    cookie_file: str,
+    ytdlp_path: str,
+    output_path: str,
+    selector: str,
+    progress_callback: Optional[Callable[[DownloadProgress], None]] = None,
+    ffmpeg_path: Optional[str] = None,
+    merge_output_format: str = "mp4",
+    timeout: int = config.DOWNLOAD_TIMEOUT
+) -> DownloadResult:
+    """
+    Esegue il download con callback di progresso.
+    
+    Args:
+        url: URL SharePoint/Stream
+        cookie_file: Percorso al file cookie
+        ytdlp_path: Percorso a yt-dlp
+        output_path: Percorso output finale
+        selector: Format selector yt-dlp
+        progress_callback: Callback per aggiornamenti progresso
+        ffmpeg_path: Path opzionale a FFmpeg
+        merge_output_format: Formato output per merge
+        timeout: Timeout in secondi
+        
+    Returns:
+        DownloadResult con esito download
+    """
+    logger.info(f"Download started with progress: {url}")
+    
+    # Costruisci comando
+    cmd = [
+        ytdlp_path,
+        "--cookies", cookie_file,
+        "-f", selector,
+        "--merge-output-format", merge_output_format,
+        "--newline",  # Output con newlines per parsing
+        "-v",  # Verbose per vedere progressi
+    ]
+    
+    if ffmpeg_path:
+        cmd.extend(["--ffmpeg-location", ffmpeg_path])
+    
+    output_template = build_output_template(output_path)
+    cmd.extend(["-o", output_template])
+    cmd.append(url)
+    
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1
+        )
+        
+        stdout_lines = []
+        
+        for line in iter(process.stdout.readline, ''):
+            if not line:
+                break
+            
+            stdout_lines.append(line)
+            line_stripped = line.strip()
+            
+            # Parse progresso
+            if progress_callback:
+                progress = parse_progress_line(line_stripped)
+                if progress:
+                    progress_callback(progress)
+            
+            logger.debug(line_stripped.rstrip())
+        
+        process.wait(timeout=timeout)
+        stdout = ''.join(stdout_lines)
+        
+        # Determina output path
+        actual_output = None
+        if process.returncode == 0:
+            for line in stdout_lines:
+                if '[download] Destination:' in line or '[download] Merging' in line:
+                    actual_output = line.split('Destination:')[-1].strip()
+                    break
+            if not actual_output:
+                path = Path(output_path)
+                if path.is_file():
+                    actual_output = str(path.absolute())
+                elif path.is_dir():
+                    for f in path.glob("*"):
+                        if f.is_file() and f.stat().st_size > config.MIN_FILE_SIZE:
+                            actual_output = str(f.absolute())
+                            break
+        
+        merge_performed = '[download] Merging' in stdout or 'merging' in stdout.lower()
+        
+        if process.returncode != 0:
+            return DownloadResult(
+                success=False,
+                output_path=actual_output,
+                selector_used=selector,
+                merge_performed=merge_performed,
+                stdout=stdout,
+                stderr="",
+                exit_code=process.returncode,
+                error_message=f"Download fallito (codice {process.returncode})"
+            )
+        
+        return DownloadResult(
+            success=True,
+            output_path=actual_output,
+            selector_used=selector,
+            merge_performed=merge_performed,
+            stdout=stdout,
+            stderr="",
+            exit_code=0
+        )
+        
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return DownloadResult(
+            success=False,
+            output_path=None,
+            selector_used=selector,
+            merge_performed=False,
+            stdout="",
+            stderr="",
+            exit_code=-1,
+            error_message=f"Download timeout dopo {timeout} secondi"
+        )
+    except Exception as e:
+        return DownloadResult(
+            success=False,
+            output_path=None,
+            selector_used=selector,
+            merge_performed=False,
+            stdout="",
+            stderr=str(e),
+            exit_code=-1,
+            error_message=f"Errore download: {str(e)}"
+        )
